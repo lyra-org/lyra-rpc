@@ -660,7 +660,7 @@ fn updatePresence(
 
     if (timestamps) |value| {
         activity.timestamps = value;
-        activity.assets.small_image = "playing";
+        activity.assets.small_image = discordpkg.playing_image;
         activity.assets.small_text = lyra.PlaybackState.playing.label();
     } else {
         activity.assets.small_image = discordpkg.paused_image;

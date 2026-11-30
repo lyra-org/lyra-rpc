@@ -24,7 +24,9 @@ const log = std.log.scoped(.discord);
 pub const client_id = "1474543583473176846";
 
 /// Discord accepts only asset names or absolute URLs.
-pub const paused_image = "https://files.catbox.moe/ibpq2d.png";
+const icon_base_url = "https://raw.githubusercontent.com/lyra-org/lyra-rpc/338702778198a6ce8acbd7d68d9e85527768b438/assets/";
+pub const playing_image = icon_base_url ++ "playing.png";
+pub const paused_image = icon_base_url ++ "paused.png";
 
 /// Only `.listening` renders "Listening to".
 pub const ActivityType = enum(u8) {
