@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 
 const App = @import("App.zig");
 const Config = @import("Config.zig");
@@ -32,6 +33,7 @@ const usage =
     \\Options:
     \\  -c, --config <path>  Read the config from <path> instead of the default location
     \\  -h, --help           Print this help and exit
+    \\  -V, --version        Print the version and exit
     \\
 ;
 
@@ -44,6 +46,7 @@ const Command = union(enum) {
     /// Holds the `--config` path, if any.
     run: ?[]const u8,
     help,
+    version,
 };
 
 const ParseArgsError = error{ UnknownArgument, MissingConfigPath };
@@ -56,6 +59,7 @@ fn parseArgs(args: []const []const u8, bad_arg: *[]const u8) ParseArgsError!Comm
         const arg = args[index];
         bad_arg.* = arg;
         if (eql(arg, "-h") or eql(arg, "--help")) return .help;
+        if (eql(arg, "-V") or eql(arg, "--version")) return .version;
         if (eql(arg, "-c") or eql(arg, "--config")) {
             index += 1;
             if (index == args.len or args[index].len == 0) return error.MissingConfigPath;
@@ -89,6 +93,7 @@ pub fn main(init: std.process.Init) !void {
     const explicit_config_path = switch (command) {
         .run => |path| path,
         .help => return writeStdout(init.io, usage),
+        .version => return writeStdout(init.io, "lyra-rpc " ++ build_options.version ++ "\n"),
     };
 
     const config = try loadConfig(arena, init.io, init.environ_map, explicit_config_path);
@@ -188,6 +193,7 @@ test parseArgs {
 
     try std.testing.expectEqual(Command{ .run = null }, try parseArgs(&.{}, &bad_arg));
     try std.testing.expectEqual(Command.help, try parseArgs(&.{"--help"}, &bad_arg));
+    try std.testing.expectEqual(Command.version, try parseArgs(&.{"-V"}, &bad_arg));
 
     const short = try parseArgs(&.{ "-c", "a.json" }, &bad_arg);
     try std.testing.expectEqualStrings("a.json", short.run.?);
