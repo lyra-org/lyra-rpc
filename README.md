@@ -21,6 +21,8 @@ zig build -Doptimize=ReleaseSmall
 
 Discord does not need to be running first. lyra-rpc connects when Discord starts and reconnects after Discord restarts.
 
+Building for Windows also produces `lyra-rpcw.exe`, which runs without a console window and is meant for starting at login. It writes its log to `%LOCALAPPDATA%\lyra-rpc\lyra-rpc.log`, replacing the previous log on each start.
+
 Run the tests, optionally only those whose name contains some text:
 
 ```sh

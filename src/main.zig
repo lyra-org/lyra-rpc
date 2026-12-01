@@ -80,6 +80,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
+    if (build_options.windowless) redirectOutputToLogFile(init.io, arena, init.environ_map);
 
     const args = try init.minimal.args.toSlice(arena);
     var bad_arg: []const u8 = "";
@@ -157,6 +158,24 @@ fn loadConfig(
 fn writeStdout(io: Io, bytes: []const u8) void {
     var writer = Io.File.stdout().writerStreaming(io, &.{});
     writer.interface.writeAll(bytes) catch {};
+}
+
+/// The windowless build has no console, so stdout and stderr, which carry
+/// logs, panics and error traces, go to `%LOCALAPPDATA%\lyra-rpc\lyra-rpc.log`.
+/// The file is truncated on each start.
+fn redirectOutputToLogFile(io: Io, arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) void {
+    comptime std.debug.assert(builtin.os.tag == .windows);
+    const base = environ_map.get("LOCALAPPDATA") orelse return;
+    const dir_path = std.fs.path.join(arena, &.{ base, Config.dir_name }) catch return;
+    Io.Dir.cwd().createDirPath(io, dir_path) catch return;
+    const log_path = std.fs.path.join(arena, &.{ dir_path, "lyra-rpc.log" }) catch return;
+    const file = Io.Dir.cwd().createFile(io, log_path, .{}) catch return;
+
+    // Equivalent to SetStdHandle, which std does not bind. This must run
+    // before the first write, since std caches the stderr handle on first use.
+    const params = std.os.windows.peb().ProcessParameters;
+    params.hStdOutput = file.handle;
+    params.hStdError = file.handle;
 }
 
 /// Short sleeps keep shutdown responsive.

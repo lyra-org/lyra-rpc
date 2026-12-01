@@ -12,9 +12,20 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{
         .name = "lyra-rpc",
-        .root_module = createRootModule(b, target, optimize),
+        .root_module = createRootModule(b, target, optimize, false),
     });
     b.installArtifact(exe);
+
+    // Windows opens a console window for console programs, so autostart
+    // entries launch this build instead. It logs to a file.
+    if (target.result.os.tag == .windows) {
+        const windowless_exe = b.addExecutable(.{
+            .name = "lyra-rpcw",
+            .root_module = createRootModule(b, target, optimize, true),
+        });
+        windowless_exe.subsystem = .windows;
+        b.installArtifact(windowless_exe);
+    }
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -41,9 +52,11 @@ fn createRootModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    windowless: bool,
 ) *std.Build.Module {
     const options = b.addOptions();
     options.addOption([]const u8, "version", zon.version);
+    options.addOption(bool, "windowless", windowless);
 
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
