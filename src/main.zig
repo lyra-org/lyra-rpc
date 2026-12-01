@@ -20,7 +20,7 @@ const log = std.log.scoped(.main);
 
 pub const std_options: std.Options = .{
     .log_level = switch (builtin.mode) {
-        .Debug => .debug,
+        .debug => .debug,
         else => .info,
     },
 };
@@ -164,11 +164,11 @@ fn writeStdout(io: Io, bytes: []const u8) void {
 /// logs, panics and error traces, go to `%LOCALAPPDATA%\lyra-rpc\lyra-rpc.log`.
 /// The file is truncated on each start.
 fn redirectOutputToLogFile(io: Io, arena: std.mem.Allocator, environ_map: *const std.process.Environ.Map) void {
-    comptime std.debug.assert(builtin.os.tag == .windows);
+    comptime std.debug.assert(builtin.target.os.tag == .windows);
     const base = environ_map.get("LOCALAPPDATA") orelse return;
-    const dir_path = std.fs.path.join(arena, &.{ base, Config.dir_name }) catch return;
+    const dir_path = Io.Dir.path.join(arena, &.{ base, Config.dir_name }) catch return;
     Io.Dir.cwd().createDirPath(io, dir_path) catch return;
-    const log_path = std.fs.path.join(arena, &.{ dir_path, "lyra-rpc.log" }) catch return;
+    const log_path = Io.Dir.path.join(arena, &.{ dir_path, "lyra-rpc.log" }) catch return;
     const file = Io.Dir.cwd().createFile(io, log_path, .{}) catch return;
 
     // Equivalent to SetStdHandle, which std does not bind. This must run
@@ -189,7 +189,7 @@ fn sleepUntilNextPoll(io: Io, seconds: u32) void {
 }
 
 fn installSignalHandlers() void {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => return,
         else => {
             const act: std.posix.Sigaction = .{
@@ -227,7 +227,7 @@ test parseArgs {
 }
 
 test {
-    // Zig 0.16 reports any stderr output during tests as a failed command,
+    // `zig build test` reports any stderr output as a failed command,
     // so keep log output down to errors while testing.
     std.testing.log_level = .err;
     _ = App;

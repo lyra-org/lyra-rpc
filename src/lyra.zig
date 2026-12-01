@@ -241,7 +241,7 @@ pub const ApiStatusError = struct {
         };
         try writer.print("{s}: HTTP {}{s}{s}{s}", .{
             self.label,
-            @intFromEnum(self.status),
+            @backingInt(self.status),
             if (clean_body.len == 0) "" else ": ",
             clean_body,
             hint,
@@ -250,8 +250,7 @@ pub const ApiStatusError = struct {
 };
 
 pub fn activePlaybackPath(alloc: Allocator, offset: u64) Allocator.Error![]u8 {
-    return std.fmt.allocPrint(
-        alloc,
+    return alloc.print(
         "/api/me/playbacks?active=true&limit={}&offset={}",
         .{ playback_page_limit, offset },
     );
@@ -300,10 +299,10 @@ pub fn releaseLookupPath(
     if (includes.any()) {
         try out.writer.writeAll("?inc=");
         var needs_separator = false;
-        inline for (std.meta.fields(ReleaseLookupIncludes)) |field| {
-            if (@field(includes, field.name)) {
+        inline for (@typeInfo(ReleaseLookupIncludes).@"struct".field_names) |field_name| {
+            if (@field(includes, field_name)) {
                 if (needs_separator) try out.writer.writeAll("%2C");
-                try out.writer.writeAll(field.name);
+                try out.writer.writeAll(field_name);
                 needs_separator = true;
             }
         }
@@ -440,7 +439,7 @@ test "ReleaseLookupIncludes: set operations" {
 test "PlaybackPage: decodes native and reported current playback" {
     const alloc = testing.allocator;
     for ([_][]const u8{ "1", "null" }) |revision| {
-        const body = try std.fmt.allocPrint(alloc,
+        const body = try alloc.print(
             \\{{"items":[{{"id":"context","user_id":"user","queue_revision":{s},
             \\"updated_at":"2026-09-10T07:00:00Z","current":{{
             \\"track_id":"track","position_ms":1200,"effective_position_ms":1500,

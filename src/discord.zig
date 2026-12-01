@@ -129,10 +129,7 @@ pub const Client = struct {
         const nonce = newNonce(self.io);
         const payload = try activityFrameJson(self.alloc, activity, &nonce);
         defer self.alloc.free(payload);
-        errdefer |err| {
-            if (err != error.CommandRejected) self.logout();
-        }
-        try conn.command(self.alloc, self.io, payload, &nonce);
+        try self.command(conn, payload, &nonce);
     }
 
     /// Requires an established connection.
@@ -141,10 +138,15 @@ pub const Client = struct {
         const nonce = newNonce(self.io);
         const payload = try clearActivityFrameJson(self.alloc, &nonce);
         defer self.alloc.free(payload);
-        errdefer |err| {
+        try self.command(conn, payload, &nonce);
+    }
+
+    /// Drops the connection on any failure except Discord rejecting the command.
+    fn command(self: *Client, conn: *IpcConn, payload: []const u8, nonce: []const u8) Error!void {
+        conn.command(self.alloc, self.io, payload, nonce) catch |err| {
             if (err != error.CommandRejected) self.logout();
-        }
-        try conn.command(self.alloc, self.io, payload, &nonce);
+            return err;
+        };
     }
 };
 
@@ -172,7 +174,7 @@ const IpcConn = union(enum) {
         io: Io,
         environ_map: *std.process.Environ.Map,
     ) Client.ConnectError!IpcConn {
-        switch (builtin.os.tag) {
+        switch (builtin.target.os.tag) {
             .windows => return connectWindows(alloc, io),
             else => {
                 const socket_path = try ipcSocketPath(alloc, io, environ_map);
@@ -192,7 +194,7 @@ const IpcConn = union(enum) {
 
     fn connectWindows(alloc: Allocator, io: Io) Client.ConnectError!IpcConn {
         for (0..10) |index| {
-            const pipe_name = try std.fmt.allocPrint(alloc, "\\\\.\\pipe\\discord-ipc-{}", .{index});
+            const pipe_name = try alloc.print("\\\\.\\pipe\\discord-ipc-{}", .{index});
             defer alloc.free(pipe_name);
             const file = Io.Dir.openFileAbsolute(io, pipe_name, .{
                 .mode = .read_write,
@@ -230,7 +232,7 @@ const IpcConn = union(enum) {
     ) Client.Error![]const u8 {
         if (payload.len > max_frame_len) return error.FrameTooLarge;
         var header: [frame_header_len]u8 = undefined;
-        std.mem.writeInt(u32, header[0..4], @intFromEnum(opcode), .little);
+        std.mem.writeInt(u32, header[0..4], @backingInt(opcode), .little);
         std.mem.writeInt(u32, header[4..8], @intCast(payload.len), .little);
 
         try self.writeFrame(io, &header, payload);
@@ -240,7 +242,7 @@ const IpcConn = union(enum) {
                 .frame => return response.payload,
                 .ping => {
                     defer alloc.free(response.payload);
-                    std.mem.writeInt(u32, header[0..4], @intFromEnum(Opcode.pong), .little);
+                    std.mem.writeInt(u32, header[0..4], @backingInt(Opcode.pong), .little);
                     std.mem.writeInt(u32, header[4..8], @intCast(response.payload.len), .little);
                     try self.writeFrame(io, &header, response.payload);
                 },
@@ -370,10 +372,10 @@ fn ipcSocketPath(
 ) Client.ConnectError![]u8 {
     if (environ_map.get("XDG_RUNTIME_DIR")) |base| {
         if (try ipcPathInBase(alloc, io, base)) |path| return path;
-        const snap_base = try std.fs.path.join(alloc, &.{ base, "snap.discord" });
+        const snap_base = try Io.Dir.path.join(alloc, &.{ base, "snap.discord" });
         defer alloc.free(snap_base);
         if (try ipcPathInBase(alloc, io, snap_base)) |path| return path;
-        const flatpak_base = try std.fs.path.join(alloc, &.{ base, ".flatpak/com.discordapp.Discord/xdg-run" });
+        const flatpak_base = try Io.Dir.path.join(alloc, &.{ base, ".flatpak/com.discordapp.Discord/xdg-run" });
         defer alloc.free(flatpak_base);
         if (try ipcPathInBase(alloc, io, flatpak_base)) |path| return path;
     }
@@ -390,7 +392,7 @@ fn ipcSocketPath(
 
 fn ipcPathInBase(alloc: Allocator, io: Io, base: []const u8) Client.ConnectError!?[]u8 {
     if (base.len == 0) return null;
-    const path = try std.fs.path.join(alloc, &.{ base, "discord-ipc-0" });
+    const path = try Io.Dir.path.join(alloc, &.{ base, "discord-ipc-0" });
     errdefer alloc.free(path);
     Io.Dir.accessAbsolute(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => {
@@ -458,7 +460,7 @@ fn writeSetActivityFrame(
 fn writeActivity(json: *std.json.Stringify, activity: Activity) Io.Writer.Error!void {
     try json.beginObject();
     try json.objectField("type");
-    try json.write(@intFromEnum(activity.type));
+    try json.write(@backingInt(activity.type));
     try writeStringIfSet(json, "details", activity.details);
     try writeStringIfSet(json, "state", activity.state);
     try json.objectField("assets");
@@ -498,7 +500,7 @@ fn writeStringIfSet(json: *std.json.Stringify, name: []const u8, value: []const 
 }
 
 fn processId() u32 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux => @intCast(std.os.linux.getpid()),
         .windows => std.os.windows.GetCurrentProcessId(),
         else => 0,
@@ -535,7 +537,7 @@ test "newNonce: uuid v4 shape" {
     try testing.expectEqual('-', nonce[18]);
     try testing.expectEqual('-', nonce[23]);
     try testing.expectEqual('4', nonce[14]);
-    try testing.expect(std.mem.indexOfScalar(u8, "89ab", nonce[19]) != null);
+    try testing.expect(std.mem.findScalar(u8, "89ab", nonce[19]) != null);
 }
 
 test "handshakeJson" {
@@ -585,9 +587,9 @@ test "activityFrameJson: encodes the Discord payload shape" {
 
 fn normalizePidForTest(alloc: Allocator, input: []const u8) ![]u8 {
     const prefix = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":";
-    const suffix_start = std.mem.indexOf(u8, input, ",\"activity\"") orelse return error.TestUnexpectedPayload;
+    const suffix_start = std.mem.find(u8, input, ",\"activity\"") orelse return error.TestUnexpectedPayload;
     if (!std.mem.startsWith(u8, input, prefix)) return error.TestUnexpectedPayload;
-    return std.fmt.allocPrint(alloc, "{s}0{s}", .{ prefix, input[suffix_start..] });
+    return alloc.print("{s}0{s}", .{ prefix, input[suffix_start..] });
 }
 
 test "readFrame: consecutive frames survive fresh transport readers" {
@@ -632,7 +634,7 @@ test "ipcPathInBase: missing socket frees its path" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const length = try tmp.dir.realPath(io, &path_buffer);
     const base = path_buffer[0..length];
 
@@ -674,15 +676,15 @@ test "validateResponse: requires READY or the matching successful command" {
 }
 
 test "exchange: socket preserves consecutive frames and answers ping" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const length = try tmp.dir.realPath(io, &path_buffer);
-    const path = try std.fs.path.join(alloc, &.{ path_buffer[0..length], "ipc" });
+    const path = try Io.Dir.path.join(alloc, &.{ path_buffer[0..length], "ipc" });
     defer alloc.free(path);
 
     const address = try Io.net.UnixAddress.init(path);
@@ -716,15 +718,15 @@ test "exchange: socket preserves consecutive frames and answers ping" {
 }
 
 test "Client: command rejection retains connection but malformed reply closes it" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const length = try tmp.dir.realPath(io, &path_buffer);
-    const path = try std.fs.path.join(alloc, &.{ path_buffer[0..length], "ipc" });
+    const path = try Io.Dir.path.join(alloc, &.{ path_buffer[0..length], "ipc" });
     defer alloc.free(path);
 
     const address = try Io.net.UnixAddress.init(path);
@@ -754,12 +756,12 @@ test "Client: command rejection retains connection but malformed reply closes it
             );
             defer parsed.deinit();
 
-            const response = try std.fmt.allocPrint(alloc,
+            const response = try alloc.print(
                 \\{{"cmd":"SET_ACTIVITY","nonce":"{s}","evt":"ERROR","data":{{"code":4000}}}}
             , .{parsed.value.nonce});
             defer alloc.free(response);
             var header: [IpcConn.frame_header_len]u8 = undefined;
-            std.mem.writeInt(u32, header[0..4], @intFromEnum(Opcode.frame), .little);
+            std.mem.writeInt(u32, header[0..4], @backingInt(Opcode.frame), .little);
             std.mem.writeInt(u32, header[4..8], @intCast(response.len), .little);
             try conn.writeFrame(io, &header, response);
 

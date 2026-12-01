@@ -29,7 +29,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
 
     b.step("run", "Run the app").dependOn(&run_cmd.step);
 
@@ -51,7 +51,7 @@ pub fn build(b: *std.Build) void {
 fn createRootModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     windowless: bool,
 ) *std.Build.Module {
     const options = b.addOptions();

@@ -72,21 +72,21 @@ pub const PathError = Allocator.Error || error{ConfigDirNotFound};
 /// - Windows: `%APPDATA%\lyra-rpc\config.json`
 pub fn defaultPath(alloc: Allocator, environ_map: *const std.process.Environ.Map) PathError![]u8 {
     const file_name = "config.json";
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => {
             const base = nonEmpty(environ_map.get("APPDATA")) orelse return error.ConfigDirNotFound;
-            return std.fs.path.join(alloc, &.{ base, dir_name, file_name });
+            return Io.Dir.path.join(alloc, &.{ base, dir_name, file_name });
         },
         .macos => {
             const home = nonEmpty(environ_map.get("HOME")) orelse return error.ConfigDirNotFound;
-            return std.fs.path.join(alloc, &.{ home, "Library/Application Support", dir_name, file_name });
+            return Io.Dir.path.join(alloc, &.{ home, "Library/Application Support", dir_name, file_name });
         },
         else => {
             if (nonEmpty(environ_map.get("XDG_CONFIG_HOME"))) |base| {
-                return std.fs.path.join(alloc, &.{ base, dir_name, file_name });
+                return Io.Dir.path.join(alloc, &.{ base, dir_name, file_name });
             }
             const home = nonEmpty(environ_map.get("HOME")) orelse return error.ConfigDirNotFound;
-            return std.fs.path.join(alloc, &.{ home, ".config", dir_name, file_name });
+            return Io.Dir.path.join(alloc, &.{ home, ".config", dir_name, file_name });
         },
     }
 }
@@ -150,7 +150,7 @@ test "validate requires an imgur client id" {
 }
 
 test "defaultPath prefers XDG_CONFIG_HOME, then HOME" {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows, .macos => return error.SkipZigTest,
         else => {},
     }

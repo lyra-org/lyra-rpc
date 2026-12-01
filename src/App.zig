@@ -323,14 +323,14 @@ pub fn init(
     config: Config,
 ) Allocator.Error!App {
     const auth_header = if (config.auth_token.len > 0)
-        try std.fmt.allocPrint(alloc, "Bearer {s}", .{config.auth_token})
+        try alloc.print("Bearer {s}", .{config.auth_token})
     else
         &.{};
     errdefer alloc.free(auth_header);
 
     const imgur_auth_header = if (config.images.uploader == .imgur) header: {
         assert(config.images.imgur_client_id.len > 0);
-        break :header try std.fmt.allocPrint(alloc, "Client-ID {s}", .{config.images.imgur_client_id});
+        break :header try alloc.print("Client-ID {s}", .{config.images.imgur_client_id});
     } else &.{};
     errdefer alloc.free(imgur_auth_header);
 
@@ -437,7 +437,7 @@ fn connectDiscord(self: *App) bool {
 }
 
 fn lyraGet(self: *App, path: []const u8) HttpError!HttpResponse {
-    const url = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.base_url, path });
+    const url = try self.alloc.print("{s}{s}", .{ self.base_url, path });
     defer self.alloc.free(url);
     return self.httpGet(url, true, api_response_limit);
 }
@@ -449,7 +449,7 @@ fn lyraGetUrlOrPath(self: *App, url_or_path: []const u8) HttpError!HttpResponse 
     {
         return self.httpGet(url_or_path, false, cover_response_limit);
     }
-    const url = try std.fmt.allocPrint(self.alloc, "{s}{s}", .{ self.base_url, url_or_path });
+    const url = try self.alloc.print("{s}{s}", .{ self.base_url, url_or_path });
     defer self.alloc.free(url);
     return self.httpGet(url, true, cover_response_limit);
 }
@@ -1010,6 +1010,7 @@ test "ResponseWriter bounds chunked HTTP bodies across writes" {
             .interface = undefined,
             .state = .ready,
             .max_head_len = 1024,
+            .side = .response,
         };
         _ = try http_reader.receiveHead();
         var transfer_buffer: [3]u8 = undefined;
@@ -1030,7 +1031,7 @@ test "ResponseWriter bounds chunked HTTP bodies across writes" {
 }
 
 test "ResponseWriter bounds bodies that readers write into its buffer" {
-    const body_text = "a" ** 200;
+    const body_text: [200]u8 = @splat('a');
     for ([_]usize{ body_text.len - 1, body_text.len }) |limit| {
         var input: Io.Reader = .fixed(
             "HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n" ++ body_text,
@@ -1044,6 +1045,7 @@ test "ResponseWriter bounds bodies that readers write into its buffer" {
             .interface = undefined,
             .state = .ready,
             .max_head_len = 1024,
+            .side = .response,
         };
         _ = try http_reader.receiveHead();
         const body = http_reader.bodyReader(&.{}, .none, body_text.len);
@@ -1052,7 +1054,7 @@ test "ResponseWriter bounds bodies that readers write into its buffer" {
         defer output.deinit();
         if (limit == body_text.len) {
             try streamResponseBody(body, &output);
-            try testing.expectEqualStrings(body_text, output.body.written());
+            try testing.expectEqualStrings(&body_text, output.body.written());
         } else {
             try testing.expectError(error.WriteFailed, streamResponseBody(body, &output));
             try testing.expect(output.too_large);

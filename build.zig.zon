@@ -7,7 +7,7 @@
     .name = .lyra_rpc,
     .version = "0.0.0",
     .fingerprint = 0x46b1e78ca496e941, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
         "LICENSE",

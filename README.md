@@ -4,7 +4,7 @@ A Discord Rich Presence client implementation for [Lyra](https://git.lyra.pub/ly
 
 ## Usage
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.1.
 
 Run from source:
 
@@ -15,7 +15,7 @@ zig build run
 Build an optimized executable:
 
 ```sh
-zig build -Doptimize=ReleaseSmall
+zig build -Doptimize=small
 ./zig-out/bin/lyra-rpc
 ```
 
