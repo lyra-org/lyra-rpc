@@ -3,8 +3,8 @@
 // file, You can obtain one here:
 // www.meshiplaw.com/lyra.
 
-//! Entry point. Loads `config.json`, connects to Discord and polls Lyra
-//! until interrupted.
+//! Entry point. Loads `config.json`, then polls Lyra and mirrors its
+//! playback into Discord until interrupted.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -48,11 +48,6 @@ pub fn main(init: std.process.Init) !void {
 
     var app = try App.init(init.gpa, init.io, init.environ_map, config);
     defer app.deinit();
-
-    app.discord.login(discord.client_id) catch |err| {
-        log.err("failed to connect to Discord err={}", .{err});
-        return err;
-    };
 
     installSignalHandlers();
     log.info("rich presence is running, press Ctrl+C to exit", .{});

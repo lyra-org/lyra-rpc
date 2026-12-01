@@ -19,6 +19,8 @@ zig build -Doptimize=ReleaseSmall
 ./zig-out/bin/lyra_rpc
 ```
 
+Discord does not need to be running first. lyra-rpc connects when Discord starts and reconnects after Discord restarts.
+
 Run the tests, optionally only those whose name contains some text:
 
 ```sh

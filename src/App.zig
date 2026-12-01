@@ -5,10 +5,11 @@
 
 //! Mirrors the active Lyra playback into Discord rich presence.
 //!
-//! Each `poll` fetches the current playback, loads and caches the track,
-//! release and cover it refers to, and publishes an activity only when
-//! something visible changed. A failed publication leaves the last
-//! published state untouched so the next poll retries it.
+//! Each `poll` connects to Discord if needed, fetches the current playback,
+//! loads and caches the track, release and cover it refers to, and publishes
+//! an activity only when something visible changed or the last publication
+//! is due for a refresh. A failed publication leaves the last published
+//! state untouched so the next poll retries it.
 
 const App = @This();
 
@@ -38,6 +39,11 @@ const fallback_image = "logo-dark";
 /// A change in the computed activity start larger than this is treated
 /// as a seek and pushes a new presence; smaller drift is clock jitter.
 const seek_detection_threshold_ms = 2000;
+
+/// An unchanged presence is republished this often. Discord only reports a
+/// closed connection when written to, so this bounds how long a restarted
+/// Discord goes without a presence.
+const presence_refresh_ms = 60 * std.time.ms_per_s;
 
 const multipart_boundary = "----lyra-rpc-zig-boundary";
 const multipart_content_type = "multipart/form-data; boundary=" ++ multipart_boundary;
@@ -80,8 +86,11 @@ cover_retry: CoverRetry = .{},
 /// Borrows an uploaded URL from `cover_cache` or uses `fallback_image`.
 cached_image: []const u8 = fallback_image,
 
-/// Suppresses repeated error logs.
+/// Suppresses repeated playback fetch error logs.
 playback_fetch_failed: bool = false,
+
+/// Suppresses repeated Discord connection error logs.
+discord_connect_failed: bool = false,
 
 discord: discordpkg.Client,
 
@@ -93,6 +102,7 @@ const LastPlayback = struct {
     state: ?lyra.PlaybackState = null,
     duration_ms: ?u64 = null,
     activity_start_ms: ?u64 = null,
+    published_ms: i64 = 0,
 
     /// Published image, with the same lifetime as `App.cached_image`.
     image: []const u8 = "",
@@ -111,7 +121,11 @@ const LastPlayback = struct {
         playback: lyra.CurrentPlayback,
         timestamps: ?discordpkg.Timestamps,
         image: []const u8,
+        now: Io.Timestamp,
     ) bool {
+        // A clock that moved backwards also forces a refresh.
+        const age_ms = now.toMilliseconds() -| self.published_ms;
+        if (age_ms < 0 or age_ms >= presence_refresh_ms) return true;
         if (!std.mem.eql(u8, playback.track_id, self.track_id)) return true;
         if (!std.mem.eql(u8, image, self.image)) return true;
         if (playback.state != self.state) return true;
@@ -132,6 +146,7 @@ const LastPlayback = struct {
         playback: lyra.CurrentPlayback,
         timestamps: ?discordpkg.Timestamps,
         image: []const u8,
+        now: Io.Timestamp,
     ) Allocator.Error!void {
         if (!std.mem.eql(u8, playback.track_id, self.track_id)) {
             const track_id = try alloc.dupe(u8, playback.track_id);
@@ -141,6 +156,7 @@ const LastPlayback = struct {
         self.state = playback.state;
         self.duration_ms = playback.duration_ms;
         self.activity_start_ms = if (timestamps) |value| value.start else null;
+        self.published_ms = now.toMilliseconds();
         self.image = image;
     }
 
@@ -355,6 +371,8 @@ pub fn deinit(self: *App) void {
 
 /// Logs errors and leaves polling active.
 pub fn poll(self: *App) void {
+    if (!self.connectDiscord()) return;
+
     var result = self.fetchActivePlayback() catch |err| {
         if (!self.playback_fetch_failed) {
             self.logRequestError("Error fetching playback", err);
@@ -398,6 +416,24 @@ pub fn poll(self: *App) void {
     self.updatePresence(playback, snapshot_now) catch |err| {
         log.err("error setting activity err={}", .{err});
     };
+}
+
+/// Returns whether Discord is connected, connecting first if needed.
+fn connectDiscord(self: *App) bool {
+    if (self.discord.connected()) return true;
+    self.discord.login(discordpkg.client_id) catch |err| {
+        if (!self.discord_connect_failed) {
+            log.warn("could not connect to Discord, retrying every poll err={}", .{err});
+            self.discord_connect_failed = true;
+        }
+        return false;
+    };
+    self.discord_connect_failed = false;
+    log.info("connected to Discord", .{});
+
+    // A new connection starts without a presence, so publish from scratch.
+    self.last.clear(self.alloc);
+    return true;
 }
 
 fn lyraGet(self: *App, path: []const u8) HttpError!HttpResponse {
@@ -639,7 +675,7 @@ fn updatePresence(
     if (self.cachedTrack(playback.track_id) != null and self.cover_retry.due(snapshot_now)) {
         self.loadCover(snapshot_now);
     }
-    if (!self.last.needsUpdate(playback, timestamps, self.cached_image)) return;
+    if (!self.last.needsUpdate(playback, timestamps, self.cached_image, snapshot_now)) return;
 
     const track_changed = !std.mem.eql(u8, playback.track_id, self.last.track_id);
     if (self.cachedTrack(playback.track_id) == null) try self.loadTrack(playback.track_id, snapshot_now);
@@ -702,7 +738,7 @@ fn updatePresence(
     // Prepare owned state before publishing so the commit cannot fail.
     var next: LastPlayback = .{};
     defer next.deinit(self.alloc);
-    try next.set(self.alloc, playback, timestamps, self.cached_image);
+    try next.set(self.alloc, playback, timestamps, self.cached_image, snapshot_now);
     try self.discord.setActivity(activity);
     std.mem.swap(LastPlayback, &self.last, &next);
 }
@@ -846,36 +882,37 @@ test "LastPlayback.needsUpdate: skips normal playing progress" {
         .activity_start_ms = 10_000,
         .image = "cover",
     };
+    const now: Io.Timestamp = .{ .nanoseconds = 0 };
 
     try testing.expect(!last.needsUpdate(.{
         .track_id = "track",
         .state = .playing,
         .duration_ms = 300_000,
-    }, .{ .start = 11_500 }, "cover"));
+    }, .{ .start = 11_500 }, "cover", now));
 
     try testing.expect(last.needsUpdate(.{
         .track_id = "track",
         .state = .playing,
         .duration_ms = 300_000,
-    }, .{ .start = 12_001 }, "cover"));
+    }, .{ .start = 12_001 }, "cover", now));
 
     try testing.expect(last.needsUpdate(.{
         .track_id = "track",
         .state = .playing,
         .duration_ms = 301_000,
-    }, .{ .start = 10_000 }, "cover"));
+    }, .{ .start = 10_000 }, "cover", now));
 
     try testing.expect(last.needsUpdate(.{
         .track_id = "track",
         .state = .paused,
         .duration_ms = 300_000,
-    }, null, "cover"));
+    }, null, "cover", now));
 
     try testing.expect(last.needsUpdate(.{
         .track_id = "other",
         .state = .playing,
         .duration_ms = 300_000,
-    }, .{ .start = 10_000 }, "cover"));
+    }, .{ .start = 10_000 }, "cover", now));
 }
 
 test "LastPlayback.needsUpdate: republishes a changed image" {
@@ -883,8 +920,26 @@ test "LastPlayback.needsUpdate: republishes a changed image" {
     const last: LastPlayback = .{ .track_id = &track_id, .state = .paused, .image = "fallback" };
     const playback: lyra.CurrentPlayback = .{ .track_id = "track", .state = .paused };
 
-    try testing.expect(!last.needsUpdate(playback, null, "fallback"));
-    try testing.expect(last.needsUpdate(playback, null, "cover"));
+    const now: Io.Timestamp = .{ .nanoseconds = 0 };
+
+    try testing.expect(!last.needsUpdate(playback, null, "fallback", now));
+    try testing.expect(last.needsUpdate(playback, null, "cover", now));
+}
+
+test "LastPlayback.needsUpdate: refreshes an unchanged presence" {
+    var track_id = "track".*;
+    const last: LastPlayback = .{
+        .track_id = &track_id,
+        .state = .paused,
+        .published_ms = 10_000,
+        .image = "cover",
+    };
+    const playback: lyra.CurrentPlayback = .{ .track_id = "track", .state = .paused };
+
+    const due_ms = 10_000 + presence_refresh_ms;
+    try testing.expect(!last.needsUpdate(playback, null, "cover", .{ .nanoseconds = (due_ms - 1) * std.time.ns_per_ms }));
+    try testing.expect(last.needsUpdate(playback, null, "cover", .{ .nanoseconds = due_ms * std.time.ns_per_ms }));
+    try testing.expect(last.needsUpdate(playback, null, "cover", .{ .nanoseconds = 9_999 * std.time.ns_per_ms }));
 }
 
 test "LastPlayback.set: copies the track id and tracks activity" {
@@ -897,8 +952,9 @@ test "LastPlayback.set: copies the track id and tracks activity" {
         .track_id = "track",
         .state = .playing,
         .duration_ms = 1000,
-    }, .{ .start = 5 }, "image");
+    }, .{ .start = 5 }, "image", .{ .nanoseconds = 42 * std.time.ns_per_ms });
     try testing.expect(last.active());
+    try testing.expectEqual(42, last.published_ms);
     try testing.expectEqualStrings("track", last.track_id);
     try testing.expectEqual(5, last.activity_start_ms.?);
     try testing.expectEqualStrings("image", last.image);
@@ -1025,7 +1081,7 @@ fn testFailedPublication(alloc: Allocator) !void {
     var app = try App.init(alloc, testing.io, &environ, .{});
     defer app.deinit();
 
-    try app.last.set(alloc, .{ .track_id = "A", .state = .playing }, .{ .start = 1000 }, fallback_image);
+    try app.last.set(alloc, .{ .track_id = "A", .state = .playing }, .{ .start = 1000 }, fallback_image, .{ .nanoseconds = 0 });
     app.cached_track = try std.json.parseFromSlice(lyra.Track, alloc,
         \\{"id":"B","title":"Track B"}
     , lyra.json_parse_options);
@@ -1051,7 +1107,7 @@ fn testFailedPublication(alloc: Allocator) !void {
     try testing.expectEqualStrings("Track B", app.cachedTrack("B").?.title);
 
     // Returning to A and pausing must fetch A, never render B under A's id.
-    try testing.expect(app.last.needsUpdate(.{ .track_id = "A", .state = .paused }, null, app.cached_image));
+    try testing.expect(app.last.needsUpdate(.{ .track_id = "A", .state = .paused }, null, app.cached_image, .{ .nanoseconds = 0 }));
     try testing.expect(app.cachedTrack("A") == null);
 }
 
@@ -1073,7 +1129,7 @@ test "due cover retry changes the image and stays pending until published" {
     try app.cover_cache.put(alloc, key, url);
 
     const playback: lyra.CurrentPlayback = .{ .track_id = "T", .state = .paused };
-    try app.last.set(alloc, playback, null, fallback_image);
+    try app.last.set(alloc, playback, null, fallback_image, .{ .nanoseconds = 0 });
     app.cover_retry = .{ .failures = 1, .next_attempt_ms = 1000 };
 
     try app.updatePresence(playback, .{ .nanoseconds = 999 * std.time.ns_per_ms });
@@ -1085,5 +1141,5 @@ test "due cover retry changes the image and stays pending until published" {
     );
     try testing.expectEqualStrings(url, app.cached_image);
     try testing.expectEqual(null, app.cover_retry.next_attempt_ms);
-    try testing.expect(app.last.needsUpdate(playback, null, app.cached_image));
+    try testing.expect(app.last.needsUpdate(playback, null, app.cached_image, .{ .nanoseconds = 1000 * std.time.ns_per_ms }));
 }

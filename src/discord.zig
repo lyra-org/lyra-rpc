@@ -114,6 +114,10 @@ pub const Client = struct {
         self.conn = conn;
     }
 
+    pub fn connected(self: Client) bool {
+        return self.conn != null;
+    }
+
     pub fn logout(self: *Client) void {
         if (self.conn) |*conn| conn.close(self.io);
         self.conn = null;
@@ -174,11 +178,11 @@ const IpcConn = union(enum) {
                 const socket_path = try ipcSocketPath(alloc, io, environ_map);
                 defer alloc.free(socket_path);
                 const address = Io.net.UnixAddress.init(socket_path) catch |err| {
-                    log.warn("invalid ipc socket path path={s} err={}", .{ socket_path, err });
+                    log.debug("invalid ipc socket path path={s} err={}", .{ socket_path, err });
                     return error.IpcConnectFailed;
                 };
                 const stream = address.connect(io) catch |err| {
-                    log.warn("ipc connect failed path={s} err={}", .{ socket_path, err });
+                    log.debug("ipc connect failed path={s} err={}", .{ socket_path, err });
                     return error.IpcConnectFailed;
                 };
                 return .{ .stream = stream };
