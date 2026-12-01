@@ -28,7 +28,15 @@ zig build test
 zig build test -Dtest-filter=CoverRetry
 ```
 
-Optionally create a `config.json` in the working directory:
+Optionally create a config file. lyra-rpc reads it from:
+
+| Platform | Path |
+| --- | --- |
+| Linux and BSDs | `$XDG_CONFIG_HOME/lyra-rpc/config.json`, or `~/.config/lyra-rpc/config.json` |
+| macOS | `~/Library/Application Support/lyra-rpc/config.json` |
+| Windows | `%APPDATA%\lyra-rpc\config.json` |
+
+Pass `--config <path>` to read a different file, for example `zig build run -- --config config.json`. See `lyra-rpc --help` for all options.
 
 ```json
 {
