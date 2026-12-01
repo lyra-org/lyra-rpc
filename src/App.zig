@@ -240,15 +240,42 @@ const ImgurResponse = struct {
 
 pub const HttpError = std.http.Client.FetchError || Allocator.Error || error{ResponseTooLarge};
 
-/// Checks each write before allowing the response buffer to grow.
+/// Stages writes in a small fixed buffer, which std's HTTP readers may fill
+/// directly, and checks the limit before moving bytes into `body`.
 const ResponseWriter = struct {
-    writer: Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+    writer: Io.Writer,
     body: Io.Writer.Allocating,
     limit: usize,
     too_large: bool = false,
 
+    /// `buffer` must be non-empty and outlive the writer.
+    fn init(alloc: Allocator, limit: usize, buffer: []u8) ResponseWriter {
+        assert(buffer.len > 0);
+        return .{
+            .writer = .{ .vtable = &.{ .drain = drain }, .buffer = buffer },
+            .body = .init(alloc),
+            .limit = limit,
+        };
+    }
+
+    fn deinit(self: *ResponseWriter) void {
+        self.body.deinit();
+        self.* = undefined;
+    }
+
     fn drain(writer: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
         const self: *ResponseWriter = @fieldParentPtr("writer", writer);
+        const buffered = writer.buffered();
+        try self.reserve(&.{buffered}, 1);
+        try self.body.writer.writeAll(buffered);
+        writer.end = 0;
+
+        try self.reserve(data, splat);
+        return self.body.writer.writeSplat(data, splat);
+    }
+
+    /// Fails when writing `data` with `splat` would exceed `limit`.
+    fn reserve(self: *ResponseWriter, data: []const []const u8, splat: usize) Io.Writer.Error!void {
         assert(self.body.written().len <= self.limit);
         var remaining = self.limit - self.body.written().len;
         for (data, 0..) |part, i| {
@@ -259,7 +286,6 @@ const ResponseWriter = struct {
             }
             remaining -= part.len * repetitions;
         }
-        return self.body.writer.writeSplat(data, splat);
     }
 };
 
@@ -406,13 +432,19 @@ fn httpGet(self: *App, url: []const u8, include_auth: bool, limit: usize) HttpEr
 }
 
 fn fetchBounded(self: *App, options: std.http.Client.FetchOptions, limit: usize) HttpError!HttpResponse {
-    var response_writer: ResponseWriter = .{ .body = .init(self.alloc), .limit = limit };
-    defer response_writer.body.deinit();
+    var buffer: [1024]u8 = undefined;
+    var response_writer: ResponseWriter = .init(self.alloc, limit, &buffer);
+    defer response_writer.deinit();
     var bounded_options = options;
     bounded_options.response_writer = &response_writer.writer;
     const result = self.http_client.fetch(bounded_options) catch |err| {
         if (response_writer.too_large) return error.ResponseTooLarge;
         return err;
+    };
+    // `fetch` does not flush the last buffered bytes. The body only fails
+    // to grow when out of memory.
+    response_writer.writer.flush() catch {
+        return if (response_writer.too_large) error.ResponseTooLarge else error.OutOfMemory;
     };
     return .{ .status = result.status, .body = try response_writer.body.toOwnedSlice() };
 }
@@ -904,6 +936,13 @@ test "CoverRetry: backs off exponentially, then stops" {
     try testing.expectEqual(null, retry.next_attempt_ms);
 }
 
+/// Streams `body` into `output` the way `std.http.Client.fetch` does, then
+/// flushes as `fetchBounded` does.
+fn streamResponseBody(body: *Io.Reader, output: *ResponseWriter) !void {
+    _ = try body.streamRemaining(&output.writer);
+    try output.writer.flush();
+}
+
 test "ResponseWriter bounds chunked HTTP bodies across writes" {
     for ([_]usize{ 7, 8 }) |limit| {
         var input: Io.Reader = .fixed(
@@ -919,14 +958,47 @@ test "ResponseWriter bounds chunked HTTP bodies across writes" {
         _ = try http_reader.receiveHead();
         var transfer_buffer: [3]u8 = undefined;
         const body = http_reader.bodyReader(&transfer_buffer, .chunked, null);
-        var output: ResponseWriter = .{ .body = .init(testing.allocator), .limit = limit };
-        defer output.body.deinit();
+        var output_buffer: [3]u8 = undefined;
+        var output: ResponseWriter = .init(testing.allocator, limit, &output_buffer);
+        defer output.deinit();
         if (limit == 8) {
-            try testing.expectEqual(8, try body.streamRemaining(&output.writer));
+            try streamResponseBody(body, &output);
             try testing.expectEqualStrings("abcdefgh", output.body.written());
             try testing.expect(!output.too_large);
         } else {
-            try testing.expectError(error.WriteFailed, body.streamRemaining(&output.writer));
+            try testing.expectError(error.WriteFailed, streamResponseBody(body, &output));
+            try testing.expect(output.too_large);
+            try testing.expect(output.body.written().len <= limit);
+        }
+    }
+}
+
+test "ResponseWriter bounds bodies that readers write into its buffer" {
+    const body_text = "a" ** 200;
+    for ([_]usize{ body_text.len - 1, body_text.len }) |limit| {
+        var input: Io.Reader = .fixed(
+            "HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n" ++ body_text,
+        );
+        // Like a network stream, `Hashed` writes into the destination's
+        // buffer instead of calling its `drain`.
+        var in_buffer: [64]u8 = undefined;
+        var direct = input.hashed(std.hash.Crc32.init(), &in_buffer);
+        var http_reader: std.http.Reader = .{
+            .in = &direct.reader,
+            .interface = undefined,
+            .state = .ready,
+            .max_head_len = 1024,
+        };
+        _ = try http_reader.receiveHead();
+        const body = http_reader.bodyReader(&.{}, .none, body_text.len);
+        var output_buffer: [16]u8 = undefined;
+        var output: ResponseWriter = .init(testing.allocator, limit, &output_buffer);
+        defer output.deinit();
+        if (limit == body_text.len) {
+            try streamResponseBody(body, &output);
+            try testing.expectEqualStrings(body_text, output.body.written());
+        } else {
+            try testing.expectError(error.WriteFailed, streamResponseBody(body, &output));
             try testing.expect(output.too_large);
             try testing.expect(output.body.written().len <= limit);
         }
@@ -934,8 +1006,9 @@ test "ResponseWriter bounds chunked HTTP bodies across writes" {
 }
 
 test "ResponseWriter bounds repeated writes without allocating excess data" {
-    var output: ResponseWriter = .{ .body = .init(testing.allocator), .limit = 8 };
-    defer output.body.deinit();
+    var output_buffer: [1]u8 = undefined;
+    var output: ResponseWriter = .init(testing.allocator, 8, &output_buffer);
+    defer output.deinit();
     try output.writer.writeAll("abcd");
     try testing.expectError(error.WriteFailed, output.writer.splatByteAll('x', 5));
     try testing.expect(output.too_large);
