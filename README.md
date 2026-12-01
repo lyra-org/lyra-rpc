@@ -16,7 +16,7 @@ Build an optimized executable:
 
 ```sh
 zig build -Doptimize=ReleaseSmall
-./zig-out/bin/lyra_rpc
+./zig-out/bin/lyra-rpc
 ```
 
 Discord does not need to be running first. lyra-rpc connects when Discord starts and reconnects after Discord restarts.
