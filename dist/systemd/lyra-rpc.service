@@ -1,0 +1,13 @@
+[Unit]
+Description=Discord rich presence for Lyra
+Documentation=https://github.com/lyra-org/lyra-rpc
+
+[Service]
+ExecStart=/usr/bin/lyra-rpc
+# Restart after crashes, but not after exiting with an error such as an
+# invalid config, which would fail again.
+Restart=on-abnormal
+RestartSec=10
+
+[Install]
+WantedBy=default.target
