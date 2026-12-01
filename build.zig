@@ -9,11 +9,13 @@ const zon = @import("build.zig.zon");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const pie = b.option(bool, "pie", "Build a position-independent executable");
 
     const exe = b.addExecutable(.{
         .name = "lyra-rpc",
         .root_module = createRootModule(b, target, optimize, false),
     });
+    exe.pie = pie;
     b.installArtifact(exe);
 
     // Windows opens a console window for console programs, so autostart
@@ -24,6 +26,7 @@ pub fn build(b: *std.Build) void {
             .root_module = createRootModule(b, target, optimize, true),
         });
         windowless_exe.subsystem = .windows;
+        windowless_exe.pie = pie;
         b.installArtifact(windowless_exe);
     }
 
