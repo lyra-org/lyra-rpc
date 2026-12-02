@@ -8,7 +8,7 @@ lyra-rpc shows what you are playing in [Lyra](https://lyra.pub) as your Discord 
 
 ## Get started
 
-On Arch Linux, install [`lyra-rpc-git`](https://aur.archlinux.org/packages/lyra-rpc-git) from the AUR and start it at login:
+On Arch Linux, install [`lyra-rpc`](https://aur.archlinux.org/packages/lyra-rpc) from the AUR and start it at login:
 
 ```sh
 systemctl --user enable --now lyra-rpc
