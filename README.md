@@ -14,6 +14,19 @@ On Arch Linux, install [`lyra-rpc-git`](https://aur.archlinux.org/packages/lyra-
 systemctl --user enable --now lyra-rpc
 ```
 
+On macOS, install it with Homebrew and start it at login:
+
+```sh
+brew install --HEAD lyra-org/tap/lyra-rpc
+brew services start lyra-rpc
+```
+
+On Windows, run this in PowerShell. It installs lyra-rpc and starts it at sign-in, and you can uninstall it from Settings > Apps.
+
+```powershell
+irm https://raw.githubusercontent.com/lyra-org/lyra-rpc/main/dist/windows/install.ps1 | iex
+```
+
 On other systems, [build lyra-rpc from source](docs/development.md) and run `lyra-rpc`.
 
 If Lyra is not at `http://localhost:4746` or needs a token, [create a config file](docs/configuration.md).

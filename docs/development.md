@@ -12,7 +12,7 @@ Windows builds also produce `lyra-rpcw.exe`, which runs without a console window
 
 ## Packaging
 
-`dist/` holds a systemd user unit and the PKGBUILD for the `lyra-rpc-git` AUR package. The release package's PKGBUILD lives only in its AUR repository, since it changes with every release.
+`dist/` holds a systemd user unit, the Windows install script, and the PKGBUILD for the `lyra-rpc-git` AUR package. The Homebrew formula is in [lyra-org/homebrew-tap](https://github.com/lyra-org/homebrew-tap). The release package's PKGBUILD lives only in its AUR repository, since it changes with every release.
 
 ## Releasing
 
