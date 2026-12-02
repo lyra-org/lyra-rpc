@@ -1,3 +1,5 @@
+# Tests every push and pull request, and builds the release archives so that
+# packaging is tested too.
 name: CI
 
 on:
@@ -12,14 +14,98 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Installs the version named by `minimum_zig_version` in build.zig.zon.
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          use-cache: false
       - name: Check formatting
         run: zig fmt --check .
       - name: Test
         run: zig build test --summary all
-      - name: Cross-compile
+
+  dist:
+    strategy:
+      matrix:
+        target:
+          - x86_64-linux
+          - aarch64-linux
+          - x86_64-macos
+          - aarch64-macos
+          - x86_64-windows
+          - aarch64-windows
+    runs-on: ubuntu-latest
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Without a build cache, release binaries never reuse another run's output.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          use-cache: false
+      - name: Build
         run: |
-          zig build -Dtarget=x86_64-windows
-          zig build -Dtarget=aarch64-macos
+          args=(-Dtarget="$TARGET" -Dcpu=baseline --release=safe --summary all)
+          if [[ "$TARGET" == *-linux ]]; then args+=(-Dpie); fi
+          zig build "${args[@]}"
+      # install.ps1 downloads the Windows archives by these names.
+      - name: Package
+        run: |
+          mkdir package
+          cp LICENSE package/
+          if [[ "$TARGET" == *-windows ]]; then
+            cp zig-out/bin/lyra-rpc.exe zig-out/bin/lyra-rpcw.exe dist/windows/install.ps1 package/
+            (cd package && zip -q "../lyra-rpc-$TARGET.zip" ./*)
+          else
+            cp zig-out/bin/lyra-rpc package/
+            tar -C package -czf "lyra-rpc-$TARGET.tar.gz" lyra-rpc LICENSE
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lyra-rpc-${{ matrix.target }}
+          path: lyra-rpc-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  # Installs the release archive the way users do, with Windows PowerShell 5.1.
+  windows-install:
+    needs: dist
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lyra-rpc-x86_64-windows
+      - name: Install
+        shell: powershell
+        run: |
+          .\dist\windows\install.ps1 -Archive lyra-rpc-x86_64-windows.zip
+          $dir = "$env:LOCALAPPDATA\Programs\lyra-rpc"
+          foreach ($file in 'lyra-rpc.exe', 'lyra-rpcw.exe', 'LICENSE', 'install.ps1') {
+            if (-not (Test-Path "$dir\$file")) { throw "missing $file" }
+          }
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'lyra-rpc'
+          if ($run -ne "`"$dir\lyra-rpcw.exe`"") { throw "unexpected Run value: $run" }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\lyra-rpc'
+          if (-not $entry.DisplayVersion) { throw 'missing DisplayVersion' }
+          Start-Sleep -Seconds 5
+          if (-not (Get-Process lyra-rpcw -ErrorAction SilentlyContinue)) { throw 'lyra-rpcw is not running' }
+          $log = Get-Content "$env:LOCALAPPDATA\lyra-rpc\lyra-rpc.log" -Raw
+          Write-Output $log
+          if ($log -notmatch 'rich presence is running') { throw 'lyra-rpcw did not start' }
+      - name: Uninstall
+        shell: powershell
+        run: |
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\lyra-rpc'
+          cmd /c $entry.UninstallString
+          if ($LASTEXITCODE -ne 0) { throw "uninstall exited with $LASTEXITCODE" }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\lyra-rpc") { throw 'install directory remains' }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'lyra-rpc') { throw 'Run value remains' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\lyra-rpc') { throw 'uninstall entry remains' }
+          if (Get-Process lyra-rpcw -ErrorAction SilentlyContinue) { throw 'lyra-rpcw is still running' }
+
