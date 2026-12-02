@@ -17,7 +17,7 @@ systemctl --user enable --now lyra-rpc
 On macOS, install it with Homebrew and start it at login:
 
 ```sh
-brew install --HEAD lyra-org/tap/lyra-rpc
+brew install lyra-org/tap/lyra-rpc
 brew services start lyra-rpc
 ```
 
